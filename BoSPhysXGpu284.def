@@ -1,0 +1,23 @@
+LIBRARY BoSPhysXGpu284
+EXPORTS
+    Bridge_Init
+    Bridge_CreateScene
+    Bridge_ReleaseScene
+    Bridge_CreateActor
+    Bridge_MoveActor
+    Bridge_ReleaseActor
+    Bridge_CreateFluid
+    Bridge_SyncFluid
+    Bridge_ReleaseFluid
+    Bridge_FluidBounds
+    Bridge_FluidParticles
+    Bridge_Simulate
+    Bridge_Fetch
+    Bridge_SetActorPose
+    Bridge_SetGravity
+    Bridge_DebugActor
+    Bridge_DebugFluid
+    Bridge_AddEmitter
+    Bridge_RemoveEmitter
+    Bridge_SetWriteData
+    Bridge_AddParticles

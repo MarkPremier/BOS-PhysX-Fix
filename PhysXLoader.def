@@ -1,0 +1,9 @@
+LIBRARY PhysXLoader
+EXPORTS
+    NxCreatePhysicsSDK=ShimNxCreatePhysicsSDK             @1
+    NxGetFoundationSDK=ShimNxGetFoundationSDK             @2
+    NxGetPhysicsSDK=ShimNxGetPhysicsSDK                   @3
+    NxGetPhysicsSDKAllocator=ShimNxGetPhysicsSDKAllocator @4
+    NxGetUtilLib=ShimNxGetUtilLib                         @5
+    NxReleasePhysicsSDK=ShimNxReleasePhysicsSDK           @6
+    NxGetCookingLib=ShimNxGetCookingLib                   @7

@@ -1,0 +1,76 @@
+# Bet on Soldier trilogy PhysX fix
+
+This project restores the legacy PhysX fluid effects on modern Windows. It supports **Bet on Soldier 1.3** and **Blood of Sahara** (PhysX 2.4.1) and **Black Out Saigon** (PhysX 2.6.3). Use a game build with the AGEIA effects, such as the base game's 1.3 build. The base game's Steam 1.2 executable lacks the fluid code.
+
+## Build and install
+
+1. Install Visual Studio with the Desktop development with C++ workload and a Windows SDK.
+2. Obtain the PhysX [2.6.4 SDK headers](https://github.com/akw0088/PhysX_2.6.4_SDK) and [2.8.4 SDK headers](https://github.com/q4a/physx-sdk2.8.4-win). Open an **x86 Native Tools Command Prompt for Visual Studio**. Set `BOS_SDK264` and `BOS_SDK284` to the respective `SDKs` directories, each containing `Foundation` and `Physics`, and run `build.cmd`.
+3. Install the NVIDIA PhysX legacy runtime components used by the games. The loader uses the installed 2.4.1 and 2.6.3 cores and the 2.6.3 cooking library. The GPU companion also uses NVIDIA's common PhysX loader, the 2.8.4 engine and the 2.8.3 cooking library. GPU fluids require an NVIDIA driver and GPU that support the runtime's 32-bit CUDA path.
+4. Close the game. Back up the original `PhysXLoader.dll` beside `BoS.exe` if it exists. Copy the built `PhysXLoader.dll` and `BoSPhysXGpu284.dll` into that folder. To undo the installation, restore the original loader or remove the added loader if there was none, and remove the companion DLL.
+
+In **Bet on Soldier 1.3** and **Blood of Sahara**, enable **Fluids Quality** under Options → Graphics. In **Black Out Saigon**, the options also include **PhysX Hardware** and **Dynamic Foliage**. Saigon uses its original 2.6.3 simulation for cloth. The companion uses 2.8.4 for GPU fluids. Check `BoS-PhysX.log` beside the executable to see which backend loaded.
+
+GPU fluids are enabled by default when the runtime supports them. To use CPU fluids, put `BoS-PhysX.ini` beside the executable and restart:
+
+```ini
+[PhysX]
+Gpu=0
+```
+
+## Fullscreen startup
+
+Bet on Soldier 1.3 and Blood of Sahara launched in exclusive fullscreen when their release settings matched the desktop's native display mode. The verified mode was **3440×1440 at 144 Hz** on Windows 11. Use the resolution and refresh rate configured for your own display. Black Out Saigon already launched in fullscreen and needs no change for this workaround.
+
+Close the games, then run the script in PowerShell from the repository. Use an elevated PowerShell session if Windows requires it to write to the install directory.
+
+```powershell
+.\Set-Fullscreen.ps1 -InstallRoot 'C:\Program Files (x86)\Kylotonn Entertainment' `
+    -Width 3440 -Height 1440 -RefreshRate 144
+```
+
+Use `-Game BetOnSoldier` or `-Game BloodOfSahara` for one title, or add `-WhatIf` to preview. The script writes `Fullscreen_Release`, `Width_Release`, `Height_Release` and `Refresh_Release` in the installed `Video.cfg` files. It keeps the original bytes in adjacent `Video.cfg.before-fullscreen` backups. To revert, close the game and copy the backup over `Video.cfg`.
+
+## Verification
+
+After building, run these commands from the same x86 tools prompt:
+
+- `tests\test-legacy.cmd` checks 2.4.1 emission, particle writeback, ground collision and SDK recreation.
+- `tests\test-level-collision.cmd` checks a cooked floor mesh through the base game's cooking import, including reversed triangle winding. If the base game is installed outside the default directory, set `BOS_GAME_DIR` to its installation folder.
+- `tests\test-saigon.cmd` checks 2.6.3 cooking, CPU cloth and GPU fluid emission, density and cooked-floor collision at a 240 FPS game tick.
+- `tests\test-gpu-fire.cmd` exercises emission directly through the built GPU companion.
+
+The original game and Blood of Sahara were play-tested with GPU fluids. Saigon's fluid path was verified in the harness. A live Saigon campaign fluid effect remains to be verified.
+
+
+## Legacy simulation and collision details
+
+### Fixed fluid stepping
+
+The game passes its real frame time to `simulate` (0.003 to 0.06 s were observed). Passing that straight to the CPU fluid scene made the 2.6.3 emitters frame-rate dependent. At 250 fps the flamethrower jet left about three times faster and emitted about 50% more particles than at 60 fps. `Fetch` now accumulates frame time and advances the fluid scene in whole steps of the game's `maxTimestep` (1/60 s, at most `maxIter` per frame), as the AGEIA hardware did. The twin scene uses variable timing, so each call is exactly one step. `tests\flame-speed.cpp` emits the flamethrower fluid with the values the game passes (`bostest2.fef` scaled by its `fluidScaleFactor` of 10.16: velocity 818.8, rest spacing 1/0.869). It prints the jet front over one second, which should match at any frame-time argument.
+
+### Level collision
+
+The game disables the scene ground plane, so without level geometry the fluid particles fall through the world. The loader mirrors static collision into each CPU fluid scene:
+
+- `KT_Game.dll` imports `NxCookTriangleMesh` from the game's 2.4.1 `NxCooking.dll`. The loader redirects that import and copies each successfully cooked vertex and index list.
+- 2.4.1 SDK slot 8 (`createTriangleMesh(NxStream&)`, RVA `0xBC8D0`) binds the copied geometry to the new mesh pointer.
+- 2.4.1 scene slot 5 (`createActor`, RVA `0xC7730`) reads the actor descriptor. Static actors (body pointer at `+0x30` is null) are recreated in the 2.6.3 fluid scene. Their mesh, box, sphere, capsule and plane shapes are kept, and trigger and convex shapes are skipped. Meshes are re-cooked with the 2.6.3 `PhysXCooking.dll`.
+
+2.4.1 layouts, taken from the game's own compiled code:
+- **`NxActorDesc`:** `globalPose` +0, `body` +0x30, `type` +0x48 (1), `shapes` begin/end/capacity +0x4C/+0x50/+0x54.
+- **`NxShapeDesc`:** vtable (`dtor`, `setToDefault`, `isValid`), `type` +0x04, `localPose` +0x08, `shapeFlags` +0x38, type-specific data from +0x68.
+- **`NxTriangleMeshDesc`:** `numVertices`, `numTriangles`, `pointStrideBytes`, `triangleStrideBytes`, `points`, `triangles`, `flags`, with offsets +0x00 to +0x18.
+- **SDK vtable:** slot 24 is `getFoundationSDK`. 2.4.1 has no `getNbPPUs`.
+
+### Density for new particles
+
+The flamethrower and most effects use `NX_F_MIXED_MODE`. The 2.6.3 CPU solver alternates SPH steps with steps without particle interaction, and particles emitted on those steps are written with density 0 until the next SPH step. The game's fluid renderer uses density, so the newest particles at the nozzle blinked every other step, and the muzzle stream pulsed. The AGEIA hardware always wrote a density. After each fluid step, `FillMissingDensity` gives any zero-density particle the mean density of that fluid. `flame-speed.exe <loader> 0.0166667 density` prints the zero-density count per step, which should stay at 0.
+
+### Moving objects
+
+Every game actor with a body (dynamic or kinematic) gets a kinematic copy in the fluid scene. Its mass comes from the body (mass 1, unit inertia), so mesh shapes need no mass computation. Before each fixed fluid step, `SyncMovers` reads the game actor's pose through 2.4.1 actor slot 9 (`getGlobalPose`, which returns through a hidden pointer) and calls `moveGlobalPose`. That gives the copy a real velocity, so fluid collides with it as with a moving object. The first sync after the fluid scene has been idle uses `setGlobalPose`, so a large jump is not turned into a huge velocity. Scene slot 6 (`releaseActor`, RVA `0xC8550`) is hooked before `createActor`, and it removes a moving or static copy before the game actor is freed. Planes on moving actors are skipped, and convex shapes are skipped everywhere. The level-unload summary reports skipped moving shapes by type. On 2026-12-02 a Trenches match mirrored 11 moving actors, and none of their shapes were skipped.
+
+2.4.1 `NxBodyDesc` uses the 2.6 order (`CCDMotionThreshold` at +0x68, `flags` at +0x6C). With shapes and a body, the core requires either actor density > 0 with zero body mass and inertia, or density 0 with mass and inertia set. `tests\moving-collision.cpp` creates a dynamic box away from a particle's path and teleports it into the path each frame with `setGlobalPose`. The particle must bounce off it. After `releaseActor`, a new particle must fly straight through.
+
+`tests\test-level-collision.cmd` builds a stand-in `KT_Game.dll` that cooks through the game's real `NxCooking.dll`, then creates a static floor mesh the way the game does. A particle over the floor must come to rest on it, and one beside the floor must fall past it. On 2026-12-02 an installed Bet on Soldier multiplayer map (CargoBay) mirrored about 266k triangles at load, and fire, acid and gas fluids were created during play with no bridge errors.
