@@ -44,6 +44,13 @@ Use `Start-Fullscreen.ps1` when the game resolution differs from the current des
 Keep the two PowerShell scripts together. Use a mode reported by `-ListModes`, and restart through the launcher to change resolution. If you omit `-RefreshRate`, the launcher chooses the available rate closest to the current desktop rate. Both titles were verified at 2560×1440 at 144 Hz and 1024×768 at 60 Hz. The monitor or GPU settings control how a smaller mode is scaled on the panel.
 
 
+### Change resolution in-game
+
+Bet on Soldier 1.3 and Blood of Sahara can use the [DXVK 3.2 release](https://github.com/doitsujin/dxvk/releases/tag/v3.2) to handle the Direct3D 9 reset when changing fullscreen resolution. With the game closed, back up any existing `d3d9.dll` beside `BoS.exe`, then copy the release's `x32/d3d9.dll` into that folder. DXVK uses Vulkan and requires a compatible graphics driver. The PhysX loader and GPU companion install separately.
+
+The stock configuration was verified on Windows 11 with an RTX 4080 SUPER. Both games' resolution-change routine switched between 3440×1440, 2560×1440, and 1024×768 while the game was running. To revert, restore the old `d3d9.dll` if there was one, or remove the added DLL.
+
+
 ## Verification
 
 After building, run these commands from the same x86 tools prompt:
