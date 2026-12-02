@@ -31,6 +31,19 @@ Close the games, then run the script in PowerShell from the repository. Use an e
 
 Use `-Game BetOnSoldier` or `-Game BloodOfSahara` for one title, or add `-WhatIf` to preview. The script writes `Fullscreen_Release`, `Width_Release`, `Height_Release` and `Refresh_Release` in the installed `Video.cfg` files. It keeps the original bytes in adjacent `Video.cfg.before-fullscreen` backups. To revert, close the game and copy the backup over `Video.cfg`.
 
+### Launch at a different resolution
+
+Use `Start-Fullscreen.ps1` when the game resolution differs from the current desktop mode. It switches the primary display before the game starts to avoid a Direct3D 9 reset during startup. On exit it restores the desktop mode and the four fullscreen settings. The launcher also applies a Windows fullscreen compatibility setting to the game process.
+
+```powershell
+.\Start-Fullscreen.ps1 -ListModes
+.\Start-Fullscreen.ps1 -InstallRoot 'C:\Program Files (x86)\Kylotonn Entertainment' -Game BetOnSoldier -Width 2560 -Height 1440 -RefreshRate 144
+.\Start-Fullscreen.ps1 -InstallRoot 'C:\Program Files (x86)\Kylotonn Entertainment' -Game BloodOfSahara -Width 1024 -Height 768 -RefreshRate 60
+```
+
+Keep the two PowerShell scripts together. Use a mode reported by `-ListModes`, and restart through the launcher to change resolution. If you omit `-RefreshRate`, the launcher chooses the available rate closest to the current desktop rate. Both titles were verified at 2560×1440 at 144 Hz and 1024×768 at 60 Hz. The monitor or GPU settings control how a smaller mode is scaled on the panel.
+
+
 ## Verification
 
 After building, run these commands from the same x86 tools prompt:
