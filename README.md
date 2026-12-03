@@ -46,7 +46,7 @@ Keep the two PowerShell scripts together. Use a mode reported by `-ListModes`, a
 
 ### Change resolution in-game
 
-Bet on Soldier 1.3 and Blood of Sahara can use the [DXVK 3.2 release](https://github.com/doitsujin/dxvk/releases/tag/v3.2) to handle the Direct3D 9 reset when changing fullscreen resolution. With the game closed, back up any existing `d3d9.dll` beside `BoS.exe`, then copy the release's `x32/d3d9.dll` into that folder. DXVK uses Vulkan and requires a compatible graphics driver. The PhysX loader and GPU companion install separately.
+Bet on Soldier 1.3 and Blood of Sahara can use the [DXVK 2.7.1 release](https://github.com/doitsujin/dxvk/releases/tag/v2.7.1) to handle the Direct3D 9 reset when changing fullscreen resolution. DXVK 2.7.1 also renders the flamethrower glow point sprites. In a render test, those sprites did not draw with DXVK 3.2. With the game closed, back up any existing `d3d9.dll` beside `BoS.exe`, then copy the release's `x32/d3d9.dll` into that folder. DXVK uses Vulkan and requires a compatible graphics driver. The PhysX loader and GPU companion install separately.
 
 The stock configuration was verified on Windows 11 with an RTX 4080 SUPER. Both games' resolution-change routine switched between 3440×1440, 2560×1440, and 1024×768 while the game was running. To revert, restore the old `d3d9.dll` if there was one, or remove the added DLL.
 
