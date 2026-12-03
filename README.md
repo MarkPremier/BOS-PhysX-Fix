@@ -51,6 +51,18 @@ Bet on Soldier 1.3 and Blood of Sahara can use the [DXVK 2.7.1 release](https://
 The stock configuration was verified on Windows 11 with an RTX 4080 SUPER. Both games' resolution-change routine switched between 3440×1440, 2560×1440, and 1024×768 while the game was running. To revert, restore the old `d3d9.dll` if there was one, or remove the added DLL.
 
 
+## Flame glow
+
+`Install-FlameGlow.ps1` gives the flamethrower and the fire grenade the red-orange glow seen in AGEIA's Bet on Soldier video. With the script, the glow shows from the nozzle onward instead of only on fluid that has come to rest. The script works for Bet on Soldier 1.3 and Blood of Sahara. Close the game and run:
+
+```powershell
+.\Install-FlameGlow.ps1 -InstallRoot 'C:\Program Files (x86)\Kylotonn Entertainment'
+```
+
+`-Game BetOnSoldier` or `-Game BloodOfSahara` patches one game only. `-Uninstall` removes the changes. The first run keeps the original files with the extension `.before-flame-glow`.
+
+The glow is the post pass `bostest2_glow1.fef`: point sprites of `ef_flare5.tga`, drawn by the `LAYER_HUB` technique in `FluidRender.fx` with a modulate-2x blend. The flare texture is neutral grey with a warm centre, so the glow comes from many overlapping sprites. `LAYER_HUB` multiplies each sprite's size by `2·(FluidLife − life) + 0.05`. `NxFluidRender.dll` sets `FluidLife` to a constant 4 s. Fire particles start with 5 s of life, so for about the first second the sprite size is zero or negative, and only fluid that has come to rest glowed. The script adds a `LAYER_HUB_FIRE_RIM` technique to `FluidRender.fx`. It sizes each sprite as a fully aged `LAYER_HUB` sprite at any age (`FLAME_GLOW_SIZE`, 3.5 against `LAYER_HUB`'s 3), and adds a red rim pass (`FLAME_RIM_COLOR`). The script then creates `bostest2_flame_rim.fef` from `bostest2_glow1.fef` with that technique, and points `bostest2.fef` (flamethrower) and `bostest23.fef` (fire grenade) to it. Acid and gas are unchanged. Black Out Saigon has a different `FluidRender.fx` and is not patched. The glow from the nozzle onward was confirmed in Bet on Soldier on 2026-12-03.
+
 ## Verification
 
 After building, run these commands from the same x86 tools prompt:
