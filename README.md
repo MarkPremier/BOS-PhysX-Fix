@@ -59,6 +59,7 @@ After building, run these commands from the same x86 tools prompt:
 - `tests\test-level-collision.cmd` checks a cooked floor mesh through the base game's cooking import, including reversed triangle winding. If the base game is installed outside the default directory, set `BOS_GAME_DIR` to its installation folder.
 - `tests\test-saigon.cmd` checks 2.6.3 cooking, CPU cloth and GPU fluid emission, density and cooked-floor collision at a 240 FPS game tick.
 - `tests\test-gpu-fire.cmd` exercises emission directly through the built GPU companion.
+- `tests\gas-density.exe <loader>` simulates the hallucinogen gas grenade and reports its density and sprite opacity over the cloud's life (see [Hallucinogen gas](#hallucinogen-gas)).
 
 The original game and Blood of Sahara were play-tested with GPU fluids. Saigon's fluid path was verified in the harness. A live Saigon campaign fluid effect remains to be verified.
 
@@ -86,6 +87,19 @@ The game disables the scene ground plane, so without level geometry the fluid pa
 ### Density for new particles
 
 The flamethrower and most effects use `NX_F_MIXED_MODE`. The 2.6.3 CPU solver alternates SPH steps with steps without particle interaction, and particles emitted on those steps are written with density 0 until the next SPH step. The game's fluid renderer uses density, so the newest particles at the nozzle blinked every other step, and the muzzle stream pulsed. The AGEIA hardware always wrote a density. After each fluid step, `FillMissingDensity` gives any zero-density particle the mean density of that fluid. `flame-speed.exe <loader> 0.0166667 density` prints the zero-density count per step, which should stay at 0.
+
+### Hallucinogen gas
+
+The gas grenade (`hallu_explo.fef`) and the gas launcher's hallucinogen mode (`hallu.fef`) are the only pure SPH fluids. They use a constant-flow-rate emitter and rise under a fluid acceleration of +7.4 (×10.16 in game units). `FluidRender.fx` sizes and fades each sprite by its density, so a puff with too low a density is drawn nearly invisible. Once per simulated second, the loader logs each SPH fluid to `BoS-PhysX.log` with its particle count, density range, mean sprite opacity, count of nearly invisible puffs, and height, plus the cloud's lifetime and peak count when it disappears.
+
+`tests\gas-density.cpp` emits the grenade gas with the values the game passes and prints the same figures. With the original `.fef` values it reports about 59 particles, a median density near 350 on the GPU and 420 on the CPU, no invisible puffs, and a cloud rising about 10 m in 7 s. An in-game grenade on 2026-12-03 logged the same: 59 particles, and the cloud was gone after 8.4 s. The overrides `GAS_RATE`, `GAS_EMIT`, `GAS_EMAX`, `GAS_FMAX`, `GAS_SIZE` and `GAS_VEL` (in game units) try other emitter settings.
+
+The original gas cloud is sparse. For a fuller grenade cloud, change the emitter block of `hallu_explo.fef` as follows:
+- `Psf_rate`: 40 → 200
+- `Psf_maxParticles`: 200 → 300
+- `Psf_dimensionX` and `Psf_dimensionY`: 0.655 → 1.31
+
+That gives about 296 puffs at the original sprite size. Raising only the rate packs the puffs closer, which raises their density and halves their sprite size, so the cloud doesn't grow. Keep the file's CRLF line endings when editing it.
 
 ### Moving objects
 

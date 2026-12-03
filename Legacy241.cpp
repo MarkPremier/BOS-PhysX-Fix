@@ -785,6 +785,55 @@ void FillMissingDensity(const ParticleData& data, float fallback = 0) {
         if (!(at(i) > 0)) at(i) = mean;
 }
 
+// Once a second per gas cloud (pure SPH fluids: the hallucinogen gas), logs what
+// the game's renderer gets: particle count, density spread, how many puffs
+// FluidRender.fx draws as nearly invisible (hallu_explo.fef sprite rule), and the
+// cloud's height. Compare with tests\gas-density.exe.
+void TraceGas(const void* fluid, const ParticleData& data, const char* backend, float elapsed) {
+    if (!writeLog || !data.density || !data.position || !data.count) return;
+    struct State { bool alive = false; double age = 0, last = -1; unsigned peak = 0; };
+    static std::map<const void*, State> clouds;
+    static unsigned lines;
+    if (lines >= 4000) return;
+    const NxU32 count = std::min(*data.count, data.capacity);
+    State& state = clouds[fluid];
+    if (!count) {
+        if (state.alive) {
+            writeLog("gas %p (%s): cloud gone after %.1f s, peak %u particles", fluid, backend, state.age, state.peak);
+            ++lines;
+        }
+        state = State{};
+        return;
+    }
+    if (state.alive) state.age += elapsed;
+    state.alive = true;
+    state.peak = std::max(state.peak, count);
+    if (state.last >= 0 && state.age - state.last < 0.999) return;
+    state.last = state.age;
+    const NxU32 dStride = data.densityStride ? data.densityStride : sizeof(float);
+    const NxU32 pStride = data.positionStride ? data.positionStride : sizeof(NxVec3);
+    std::vector<float> d(count);
+    float minY = 1e30f, maxY = -1e30f, alphaSum = 0;
+    double centreY = 0;
+    unsigned faint = 0;
+    for (NxU32 i = 0; i < count; ++i) {
+        d[i] = *reinterpret_cast<const float*>(reinterpret_cast<const char*>(data.density) + i * dStride);
+        const float y = reinterpret_cast<const NxVec3*>(reinterpret_cast<const char*>(data.position) + i * pStride)->y;
+        minY = std::min(minY, y);
+        maxY = std::max(maxY, y);
+        centreY += y;
+        const float size = std::max(1005.f, std::exp(9.150990f - (d[i] - 1) / 301.67f));
+        const float alpha = std::max(0.f, 1 - size / 5652.99f);
+        alphaSum += alpha;
+        faint += alpha <= 0.02f;
+    }
+    std::sort(d.begin(), d.end());
+    writeLog("gas %p (%s) t=%.1f s: n=%u density min/med/max %.0f/%.0f/%.0f alpha %.2f faint %u | y %.0f (%.0f..%.0f)",
+             fluid, backend, state.age, count, d.front(), d[count / 2], d.back(),
+             alphaSum / count, faint, centreY / count, minY, maxY);
+    ++lines;
+}
+
 // 2.4.1 NxActor slot 9: NxMat34 getGlobalPose() const, returned through a hidden pointer.
 NxMat34 GamePose(void* actor) {
     using GetPose = NxMat34* (__thiscall*)(void*, NxMat34*);
@@ -1452,7 +1501,11 @@ void Fetch(void* scene) {
         // buffers only inside fetchResults, so the game never sees a half update.
         auto collect = [&] {
             Bridge_Fetch(entry.gpu);
-            for (void* fluid : entry.fluids) static_cast<GpuFluid*>(fluid)->FixDensity();
+            for (void* fluid : entry.fluids) {
+                auto* gpuFluid = static_cast<GpuFluid*>(fluid);
+                gpuFluid->FixDensity();
+                if (gpuFluid->params.simulationMethod == 1) TraceGas(fluid, gpuFluid->writeData, "GPU", step);
+            }
         };
         if (entry.gpuInFlight) collect();
         entry.gpuInFlight = false;
@@ -1467,12 +1520,18 @@ void Fetch(void* scene) {
         return;
     }
     SyncMovers(entry);
+    unsigned steps = 0;
     while (entry.accumulated >= step) {
         entry.accumulated -= step;
+        ++steps;
         entry.twin->simulate(step);
         entry.twin->flushStream();
         entry.twin->fetchResults(NX_RIGID_BODY_FINISHED, true);
     }
-    for (void* fluid : entry.fluids) FillMissingDensity(static_cast<Fluid*>(fluid)->writeData);
+    for (void* fluid : entry.fluids) {
+        auto* cpuFluid = static_cast<Fluid*>(fluid);
+        FillMissingDensity(cpuFluid->writeData);
+        if (cpuFluid->impl.getSimulationMethod() == NX_F_SPH) TraceGas(fluid, cpuFluid->writeData, "CPU", steps * step);
+    }
 }
 }
