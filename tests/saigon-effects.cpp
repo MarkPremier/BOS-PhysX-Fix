@@ -5,6 +5,8 @@
 #include <NxCooking.h>
 #include <fluids/NxFluidDesc.h>
 #include <NxStream.h>
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <vector>
 #include <cstddef>
@@ -207,6 +209,45 @@ int wmain(int argc, wchar_t** argv) {
     std::printf("cooked-floor collision: lowest particle y=%.3f on %s\n", lowest, expectGpu ? "GPU" : "CPU");
     if (!(lowest > -0.05f && lowest < 0.15f)) return 22;
     scene->releaseFluid(*emittedFluid);
+
+    // Mixed mode on the GPU writes density only on SPH steps. The renderer sizes
+    // sprites by density, so the median must not jump between consecutive steps
+    // (the old rest-density fill made it alternate, and the flames pulsed).
+    if (expectGpu) {
+        NxU32 mixedCount = 0;
+        NxVec3 mixedPos[EmitterCapacity];
+        NxReal mixedDensity[EmitterCapacity]{};
+        NxFluidDesc mixedDesc = emitterFluidDesc;
+        mixedDesc.simulationMethod = NX_F_MIXED_MODE;
+        mixedDesc.restDensity = 938.1398f;
+        mixedDesc.particlesWriteData.numParticlesPtr = &mixedCount;
+        mixedDesc.particlesWriteData.bufferPos = &mixedPos[0].x;
+        mixedDesc.particlesWriteData.bufferDensity = mixedDensity;
+        auto* mixed = scene->createFluid(mixedDesc);
+        if (!mixed) return 23;
+        float previous = 0;
+        unsigned jumps = 0, measured = 0;
+        double restShare = 0;
+        for (unsigned i = 0; i < 90; ++i) {
+            scene->simulate(1.f / 60.f);
+            scene->flushStream();
+            if (!scene->fetchResults(NX_RIGID_BODY_FINISHED, true)) return 15;
+            if (mixedCount < 8) continue;
+            std::vector<float> sorted(mixedDensity, mixedDensity + mixedCount);
+            std::sort(sorted.begin(), sorted.end());
+            const float median = sorted[sorted.size() / 2];
+            restShare += std::count(sorted.begin(), sorted.end(), mixedDesc.restDensity) / double(sorted.size());
+            if (previous > 0 && std::fabs(median - previous) > 0.3f * previous) ++jumps;
+            previous = median;
+            ++measured;
+        }
+        restShare = measured ? restShare / measured : 1;
+        std::printf("mixed-mode density: %u of %u steps jumped over 30%%, last median %.1f, %.0f%% left at rest density\n",
+                    jumps, measured, previous, 100 * restShare);
+        scene->releaseFluid(*mixed);
+        // Every particle should carry a real density (the renderer sizes sprites by it).
+        if (!measured || jumps > measured / 10 || restShare > 0.1) return 24;
+    }
     scene->releaseActor(*ground);
     sdk->releaseTriangleMesh(*floorMesh);
     scene->releaseCloth(*cloth);

@@ -373,6 +373,10 @@ BrFluid ToBridge(const FluidDesc& d, const ParticleData& out) {
 
 class GpuFluid;
 
+// Collects a GPU step still in flight, with the density fix, before a bridge call
+// that would otherwise wait for it without one (defined after Scene).
+void SettleGpu();
+
 // Vtable order matches Emitter (and the 2.4.1 core's emitter adapter).
 class GpuEmitter {
 public:
@@ -443,6 +447,7 @@ public:
     virtual GpuEmitter* createEmitter(const EmitterDesc& desc) {
         if (desc.frameActor && writeLog) writeLog("2.4.1 bridge: emitter uses a legacy frame actor");
         const BrEmitter bridged = ToBridge(desc);
+        SettleGpu();
         if (!Bridge_AddEmitter(handle, &bridged)) return nullptr;
         emitters.push_back(new GpuEmitter(*this, desc));
         return emitters.back();
@@ -450,6 +455,7 @@ public:
     virtual void releaseEmitter(GpuEmitter& emitter) {
         auto found = std::find(emitters.begin(), emitters.end(), &emitter);
         if (found == emitters.end()) return;
+        SettleGpu();
         Bridge_RemoveEmitter(handle, static_cast<unsigned>(found - emitters.begin()));
         emitters.erase(found);
         delete &emitter;
@@ -458,10 +464,12 @@ public:
     virtual GpuEmitter** getEmitters() { return emitters.data(); }
     virtual void addParticles(const ParticleData& data) {
         if (!data.count || !data.position) return;
+        SettleGpu();
         Bridge_AddParticles(handle, data.position, data.positionStride, data.velocity, data.velocityStride,
                             data.life, data.lifeStride, std::min(*data.count, data.capacity ? data.capacity : *data.count));
     }
     virtual void setWriteData(const ParticleData& data) {
+        SettleGpu();
         writeData = data;
         BrFluid bridged = Bridged();
         Bridge_SetWriteData(handle, &bridged);
@@ -834,6 +842,28 @@ void TraceGas(const void* fluid, const ParticleData& data, const char* backend, 
     ++lines;
 }
 
+// Collects the scene's GPU step and repairs the densities the game will render.
+// 2.8.4 writes the game's particle buffers inside fetchResults.
+void CollectGpu(Scene& entry) {
+    Bridge_Fetch(entry.gpu);
+    entry.gpuInFlight = false;
+    const float step = entry.maxTimeStep > 0 ? entry.maxTimeStep : 1.f / 60.f;
+    for (void* fluid : entry.fluids) {
+        auto* gpuFluid = static_cast<GpuFluid*>(fluid);
+        gpuFluid->FixDensity();
+        if (gpuFluid->params.simulationMethod == 1) TraceGas(fluid, gpuFluid->writeData, "GPU", step);
+    }
+}
+
+// Every bridge call that changes the GPU scene first waits for a step in flight.
+// When the game creates or releases something between frames (an actor, a fluid,
+// write buffers), that wait would update the particle buffers without the density
+// fix, and mixed-mode fluids would blink for a frame. Collect the step here first.
+void SettleGpu() {
+    for (auto& [gameScene, entry] : scenes)
+        if (entry.gpu && entry.gpuInFlight) CollectGpu(entry);
+}
+
 // 2.4.1 NxActor slot 9: NxMat34 getGlobalPose() const, returned through a hidden pointer.
 NxMat34 GamePose(void* actor) {
     using GetPose = NxMat34* (__thiscall*)(void*, NxMat34*);
@@ -1067,7 +1097,10 @@ void ForgetActor(void* scene, void* actor241) {
     for (auto* copies : {&entry.movers, &entry.statics}) {
         auto found = copies->find(actor241);
         if (found == copies->end()) continue;
-        if (entry.gpu) Bridge_ReleaseActor(entry.gpu, found->second);
+        if (entry.gpu) {
+            SettleGpu();
+            Bridge_ReleaseActor(entry.gpu, found->second);
+        }
         else if (entry.twin) entry.twin->releaseActor(*static_cast<NxActor*>(found->second));
         copies->erase(found);
     }
@@ -1197,6 +1230,7 @@ void MirrorActorGpu(Scene& entry, const void* desc, void* actor241, bool moving,
     if (shapes.empty() || !EnsureTwin(entry)) return;
     float pose[12];
     ToRowMajor(moving ? GamePose(actor241) : Read<NxMat34>(desc, 0x00), pose);
+    SettleGpu();
     void* created = Bridge_CreateActor(entry.gpu, moving, pose, shapes.data(), static_cast<unsigned>(shapes.size()));
     if (!created) {
         static unsigned failures;
@@ -1382,6 +1416,7 @@ void* CreateFluid(void* scene, const FluidDesc& desc) {
         }
         auto* fluid = new GpuFluid(nullptr, desc);
         const BrFluid bridged = fluid->Bridged();
+        SettleGpu();
         fluid->handle = Bridge_CreateFluid(entry.gpu, &bridged, emitters.data(), static_cast<unsigned>(emitters.size()));
         if (!fluid->handle) {
             writeLog("2.4.1 bridge: GPU fluid creation failed, capacity=%u", desc.maxParticles);
@@ -1423,6 +1458,7 @@ bool ReleaseFluid(void* scene, void* fluid) {
     if (found == entry.fluids.end()) return false;
     if (entry.gpu) {
         auto* adapter = static_cast<GpuFluid*>(fluid);
+        SettleGpu();
         Bridge_ReleaseFluid(entry.gpu, adapter->handle);
         delete adapter;
     } else {
@@ -1499,23 +1535,14 @@ void Fetch(void* scene) {
         // The last step of each frame runs on the GPU while the game renders and
         // is collected here at the next fetch. 2.8.4 writes the game's particle
         // buffers only inside fetchResults, so the game never sees a half update.
-        auto collect = [&] {
-            Bridge_Fetch(entry.gpu);
-            for (void* fluid : entry.fluids) {
-                auto* gpuFluid = static_cast<GpuFluid*>(fluid);
-                gpuFluid->FixDensity();
-                if (gpuFluid->params.simulationMethod == 1) TraceGas(fluid, gpuFluid->writeData, "GPU", step);
-            }
-        };
-        if (entry.gpuInFlight) collect();
-        entry.gpuInFlight = false;
+        if (entry.gpuInFlight) CollectGpu(entry);
         SyncMovers(entry);
         while (entry.accumulated >= step) {
             entry.accumulated -= step;
             for (void* fluid : entry.fluids) static_cast<GpuFluid*>(fluid)->Sync();
             Bridge_Simulate(entry.gpu, step);
-            if (entry.accumulated >= step || getenv("BOS_SYNC_GPU")) collect();
-            else entry.gpuInFlight = true;
+            entry.gpuInFlight = true;
+            if (entry.accumulated >= step || getenv("BOS_SYNC_GPU")) CollectGpu(entry);
         }
         return;
     }

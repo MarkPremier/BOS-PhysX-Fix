@@ -531,9 +531,20 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
             wchar_t* leaf = wcsrchr(path, L'\\');
             if (leaf && wcscpy_s(leaf + 1, _countof(path) - (leaf + 1 - path), L"BoS-PhysX.ini") == 0)
                 wcscpy_s(settingsPath, path);
-            if (leaf && wcscpy_s(leaf + 1, _countof(path) - (leaf + 1 - path), L"BoS-PhysX.log") == 0)
+            if (leaf && wcscpy_s(leaf + 1, _countof(path) - (leaf + 1 - path), L"BoS-PhysX.log") == 0) {
+                // Each launch appends, so a test session's runs stay together. Past
+                // 1 MB the log moves to BoS-PhysX.prev.log (replacing the older one).
+                WIN32_FILE_ATTRIBUTE_DATA info;
+                if (GetFileAttributesExW(path, GetFileExInfoStandard, &info) &&
+                    (info.nFileSizeHigh || info.nFileSizeLow > 1024 * 1024)) {
+                    wchar_t previous[MAX_PATH];
+                    if (wcscpy_s(previous, path) == 0 && wcscpy_s(previous + (leaf + 1 - path),
+                                                                  _countof(previous) - (leaf + 1 - path), L"BoS-PhysX.prev.log") == 0)
+                        MoveFileExW(path, previous, MOVEFILE_REPLACE_EXISTING);
+                }
                 logFile = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
                                       nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            }
         }
     } else if (reason == DLL_PROCESS_DETACH && logFile != INVALID_HANDLE_VALUE) {
         CloseHandle(logFile);

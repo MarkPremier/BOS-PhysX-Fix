@@ -9,7 +9,7 @@ This project restores the legacy PhysX fluid effects on modern Windows. It suppo
 3. Install the NVIDIA PhysX legacy runtime components used by the games. The loader uses the installed 2.4.1 and 2.6.3 cores and the 2.6.3 cooking library. The GPU companion also uses NVIDIA's common PhysX loader, the 2.8.4 engine and the 2.8.3 cooking library. GPU fluids require an NVIDIA driver and GPU that support the runtime's 32-bit CUDA path.
 4. Close the game. Back up the original `PhysXLoader.dll` beside `BoS.exe` if it exists. Copy the built `PhysXLoader.dll` and `BoSPhysXGpu284.dll` into that folder. To undo the installation, restore the original loader or remove the added loader if there was none, and remove the companion DLL.
 
-In **Bet on Soldier 1.3** and **Blood of Sahara**, enable **Fluids Quality** under Options → Graphics. In **Black Out Saigon**, the options also include **PhysX Hardware** and **Dynamic Foliage**. Saigon uses its original 2.6.3 simulation for cloth. The companion uses 2.8.4 for GPU fluids. Check `BoS-PhysX.log` beside the executable to see which backend loaded.
+In **Bet on Soldier 1.3** and **Blood of Sahara**, enable **Fluids Quality** under Options → Graphics. In **Black Out Saigon**, the options also include **PhysX Hardware** and **Dynamic Foliage**. Saigon uses its original 2.6.3 simulation for cloth. The companion uses 2.8.4 for GPU fluids. Check `BoS-PhysX.log` beside the executable to see which backend loaded. Each launch appends to the log. Once it passes 1 MB, the loader moves it to `BoS-PhysX.prev.log` and starts a new one.
 
 GPU fluids are enabled by default when the runtime supports them. To use CPU fluids, put `BoS-PhysX.ini` beside the executable and restart:
 
@@ -87,6 +87,10 @@ The game disables the scene ground plane, so without level geometry the fluid pa
 ### Density for new particles
 
 The flamethrower and most effects use `NX_F_MIXED_MODE`. The 2.6.3 CPU solver alternates SPH steps with steps without particle interaction, and particles emitted on those steps are written with density 0 until the next SPH step. The game's fluid renderer uses density, so the newest particles at the nozzle blinked every other step, and the muzzle stream pulsed. The AGEIA hardware always wrote a density. After each fluid step, `FillMissingDensity` gives any zero-density particle the mean density of that fluid. `flame-speed.exe <loader> 0.0166667 density` prints the zero-density count per step, which should stay at 0.
+
+The GPU fluids have the same gap, and every particle on the steps without SPH gets density 0. The Bet on Soldier, Blood of Sahara and Saigon GPU paths fill these gaps by particle ID with each particle's last real density. Particles that have no real density yet get the fluid's mean. If the game doesn't request particle IDs, the loader writes them to a buffer of its own. Previously, Saigon filled the gaps with the rest density. `test-saigon.cmd` showed about half of a mixed-mode fluid's particles stuck at that one value, so they were drawn at one fixed sprite size. The test now fails if more than 10% stay there.
+
+Each bridge call that changes the GPU scene first waits for the step in flight, and that wait writes the game's particle buffers. In Bet on Soldier and Blood of Sahara, the game can create or release an actor, a fluid or write buffers between frames. `SettleGpu` collects the step first through the same path as `Fetch`, so the density fix runs and the fluids don't blink for a frame.
 
 ### Hallucinogen gas
 

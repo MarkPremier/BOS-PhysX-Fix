@@ -27,7 +27,12 @@ struct TScene {
     unsigned nStatic, nDyn, nSkipped;
     double syncMs, fetchMs, fetchMax; unsigned steps; LONGLONG window;
 };
-struct TFluid { NxFluid* stub; void* bf; TScene* ts; BrFluid p; std::vector<BrEmitter> em; float dummy[8]; NxU32 dummyNum; float bb[6]; bool haveBB; };
+struct TFluid {
+    NxFluid* stub; void* bf; TScene* ts; BrFluid p; std::vector<BrEmitter> em; float dummy[8]; NxU32 dummyNum; float bb[6]; bool haveBB;
+    std::vector<NxU32> ids;          // our particle ID buffer when the game has none
+    std::vector<float> lastDensity;  // last real density per particle ID
+    float meanDensity;
+};
 static std::vector<TScene*> g_scenes;
 static std::vector<TFluid*> g_fluids;
 
@@ -135,12 +140,21 @@ extern "C" void* Gpu_CreateFluid(void* scene, void* edx, const void* desc, Creat
 
     TScene* ts = TwinScene(s);
     if (!ts) return NULL;
+    TFluid* tf = new TFluid(); tf->haveBB = false; tf->ts = ts; tf->em = em; tf->dummyNum = 0; tf->meanDensity = 0;
+    // FixDensity needs particle IDs. The game rarely asks for them, so the GPU
+    // fluid writes them to a buffer of ours instead.
+    if (!p.id) {
+        tf->ids.assign(p.maxParticles, 0);
+        p.id = tf->ids.data(); p.idStride = sizeof(NxU32);
+    }
+    tf->lastDensity.assign(p.maxParticles, 0.f);
+    tf->p = p;
     void* bf = Bridge_CreateFluid(ts->bs, &p, em.empty() ? NULL : &em[0], (unsigned)em.size());
-    if (!bf) return NULL;
+    if (!bf) { delete tf; return NULL; }
+    tf->bf = bf;
 
     // The stub: same descriptor, but one particle at most, static collision only,
     // software, writing into a dummy buffer.
-    TFluid* tf = new TFluid(); tf->haveBB = false; tf->bf = bf; tf->ts = ts; tf->p = p; tf->em = em; tf->dummyNum = 0;
     NxFluidDesc stubDesc = d;
     stubDesc.maxParticles = 1;
     stubDesc.collisionMethod = NX_F_STATIC;
@@ -313,15 +327,35 @@ extern "C" void Gpu_OnSimulate(void* scene, float dt)
 
 // PhysX 2.6.4 writes a real density for every particle (the game's fluid renderer
 // relies on it: zero density there made Fueling Station crawl and then crash in
-// the D3D9 renderer). The 2.8.4 GPU path leaves it at 0 for particles it doesn't
-// run SPH on, so those get the fluid's rest density.
+// the D3D9 renderer). In mixed mode the 2.8.4 GPU path writes 0 for every particle
+// on the steps without SPH, so a fixed fill value made the sprites jump in size
+// from frame to frame. Each particle keeps its last real density (by particle ID);
+// particles with none yet get the fluid's mean, or the rest density.
 static void FixDensity(TFluid* tf)
 {
     const BrFluid& p = tf->p; if (!p.density || !p.numParticlesPtr) return;
     unsigned n = *p.numParticlesPtr; if (n > p.maxParticles) n = p.maxParticles;
+    const unsigned dStride = p.densityStride ? p.densityStride : sizeof(float);
+    const unsigned iStride = p.idStride ? p.idStride : sizeof(NxU32);
+    auto density = [&](unsigned k) -> float& { return *(float*)((char*)p.density + k * dStride); };
+    auto id = [&](unsigned k) -> NxU32 { return p.id ? *(const NxU32*)((const char*)p.id + k * iStride) : ~0u; };
+    double sum = 0; unsigned known = 0;
     for (unsigned k = 0; k < n; k++) {
-        float* v = (float*)((char*)p.density + k * p.densityStride);
-        if (!(*v > 0.f) || !_finite(*v)) *v = p.restDensity;
+        const float v = density(k);
+        if (!(v > 0.f) || !_finite(v)) continue;
+        const NxU32 i = id(k);
+        if (i < tf->lastDensity.size()) tf->lastDensity[i] = v;
+        sum += v; ++known;
+    }
+    if (known == n) return;
+    if (known) tf->meanDensity = (float)(sum / known);
+    const float fallback = tf->meanDensity > 0.f ? tf->meanDensity : p.restDensity;
+    for (unsigned k = 0; k < n; k++) {
+        float& v = density(k);
+        if (v > 0.f && _finite(v)) continue;
+        const NxU32 i = id(k);
+        const float last = i < tf->lastDensity.size() ? tf->lastDensity[i] : 0.f;
+        v = last > 0.f ? last : fallback;
     }
 }
 
