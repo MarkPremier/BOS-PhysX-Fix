@@ -613,6 +613,8 @@ struct Scene {
     // Game actor -> kinematic copy that follows it (NxActor* on the CPU backend,
     // a bridge284 actor on the GPU backend).
     std::map<void*, void*> movers;
+    // Last position each moving copy was synced to (see SyncMovers).
+    std::map<void*, NxVec3> moverLast;
     // Game actor -> static copy, so a released game actor also loses its copy.
     std::map<void*, void*> statics;
     // Static game actors small enough to follow if the game moves them (the
@@ -760,6 +762,7 @@ void Close(Scene& entry) {
     }
     entry.fluids.clear();
     entry.movers.clear();
+    entry.moverLast.clear();
     entry.statics.clear();
     entry.watched.clear();
     entry.gpuInFlight = false;
@@ -864,6 +867,12 @@ void SettleGpu() {
         if (entry.gpu && entry.gpuInFlight) CollectGpu(entry);
 }
 
+template<class T> T Read(const void* base, size_t offset) {
+    T value;
+    memcpy(&value, static_cast<const char*>(base) + offset, sizeof(T));
+    return value;
+}
+
 // 2.4.1 NxActor slot 9: NxMat34 getGlobalPose() const, returned through a hidden pointer.
 NxMat34 GamePose(void* actor) {
     using GetPose = NxMat34* (__thiscall*)(void*, NxMat34*);
@@ -937,12 +946,21 @@ void SyncMovers(Scene& entry) {
             if (useGpu && traced == 3)
                 for (void* fluid : entry.fluids) Bridge_DebugFluid(static_cast<GpuFluid*>(fluid)->handle);
         }
+        // A kinematic move becomes a velocity, so a big jump would sweep the copy
+        // through everything in between and fling the fluid there. The game creates
+        // characters at the origin and then places them, and it respawns and
+        // teleports actors, so a first sync or a jump of over 6 m teleports instead.
+        constexpr float TeleportDistance = 60; // game units are decimetres
+        auto last = entry.moverLast.find(actor);
+        const bool teleport = !entry.moversSynced || last == entry.moverLast.end() ||
+                              (pose.t - last->second).magnitudeSquared() > TeleportDistance * TeleportDistance;
+        entry.moverLast[actor] = pose.t;
         if (useGpu) {
             float bridged[12];
             ToRowMajor(pose, bridged);
-            if (!entry.moversSynced && !getenv("BOS_ALWAYS_MOVE")) Bridge_SetActorPose(copy, bridged);
+            if (teleport) Bridge_SetActorPose(copy, bridged);
             else Bridge_MoveActor(copy, bridged);
-        } else if (!entry.moversSynced) {
+        } else if (teleport) {
             static_cast<NxActor*>(copy)->setGlobalPose(pose);
         } else {
             static_cast<NxActor*>(copy)->moveGlobalPose(pose);
@@ -960,11 +978,6 @@ void ReleaseMeshes() {
     pending.reset();
 }
 
-template<class T> T Read(const void* base, size_t offset) {
-    T value;
-    memcpy(&value, static_cast<const char*>(base) + offset, sizeof(T));
-    return value;
-}
 }
 
 void SelfTest() {
@@ -1094,6 +1107,7 @@ void ForgetActor(void* scene, void* actor241) {
     auto where = scenes.find(scene);
     if (where == scenes.end()) return;
     Scene& entry = where->second;
+    entry.moverLast.erase(actor241);
     for (auto* copies : {&entry.movers, &entry.statics}) {
         auto found = copies->find(actor241);
         if (found == copies->end()) continue;
